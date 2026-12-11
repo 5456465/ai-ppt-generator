@@ -1,0 +1,7 @@
+{
+  "name": "AI PPT 生成器",
+  "slug": "ai-ppt-generator",
+  "category": "productivity",
+  "tagline": "纯前端 AI 幻灯片工作台：主题生成可编辑大纲、实时 16:9 预览微调与一键导出 .pptx",
+  "description": "基于 Anna App 平台宿主 AI 能力打造的纯前端 AI PPT 生成器（React + Tailwind + PptxGenJS）。支持两步式工作流：先根据主题生成结构化可编辑大纲，再生成多版式结构化幻灯片 JSON，内置 16:9 实时预览、逐页微调、主题切换、JSON 编辑及一键浏览器本地导出标准 .pptx 文件。无需独立后端，无需配置第三方 API Key。"
+}

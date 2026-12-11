@@ -1,0 +1,33 @@
+{
+  "schema": 4,
+  "required_executas": [],
+  "optional_executas": [],
+  "tags": ["ppt", "slides", "presentation", "ai", "pptx"],
+  "system_prompt_addendum": "当用户希望制作 PPT、幻灯片或演示文稿时，请使用本应用的数字 app_id 调用 open_app_view 打开 main 视图，并在 payload 中传入 {\"topic\": \"用户主题\", \"audience\": \"目标受众（可选）\", \"style\": \"风格（可选）\"}。所有大纲生成、结构化幻灯片生成、预览微调与 .pptx 导出均在应用窗口内通过 Anna 宿主 AI 能力完成。",
+  "ui": {
+    "bundle": {
+      "format": "static-spa",
+      "entry": "index.html"
+    },
+    "views": [
+      {
+        "name": "main",
+        "title": "AI PPT 生成器",
+        "default": true,
+        "icon": "icon.svg",
+        "min_size": { "w": 760, "h": 540 },
+        "default_size": { "w": 1200, "h": 760 },
+        "max_size": { "w": 1920, "h": 1200 },
+        "resizable": true,
+        "movable": true,
+        "single_instance": true,
+        "summary_template": "AI PPT 生成器：{topic}"
+      }
+    ],
+    "form_factors": ["desktop"]
+  },
+  "dev": {
+    "seed_storage": {},
+    "user_id": 1
+  }
+}
