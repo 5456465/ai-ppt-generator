@@ -119,7 +119,10 @@ function formatAnnaLlmError(err: unknown): Error {
   }
 
   if (code === "APP_PROVIDER_ERROR") {
-    return new Error("Anna 宿主暂未找到可用的 LLM 模型，请在 Anna 设置中检查默认模型配置。");
+    const rawMsg = rpcErr?.message ? `：${rpcErr.message}` : "";
+    return new Error(
+      `Anna 宿主 LLM 调用失败（APP_PROVIDER_ERROR${rawMsg}）。请确认 Anna 设置中已启用默认模型。`
+    );
   }
 
   if (err instanceof Error) {
