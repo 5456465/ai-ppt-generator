@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -34,6 +34,27 @@ export function StudioStep({
 
   const safeIndex = Math.min(Math.max(0, selectedIndex), deck.slides.length - 1);
   const currentSlide = deck.slides[safeIndex];
+
+  // Keyboard navigation in Studio when not editing an input/textarea
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        if (safeIndex < deck.slides.length - 1) {
+          e.preventDefault();
+          onSelectIndex(safeIndex + 1);
+        }
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        if (safeIndex > 0) {
+          e.preventDefault();
+          onSelectIndex(safeIndex - 1);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [safeIndex, deck.slides.length, onSelectIndex]);
 
   const handleUpdateSlide = (nextSlide: Slide) => {
     const nextSlides = deck.slides.map((s, idx) =>
@@ -147,16 +168,53 @@ export function StudioStep({
       </aside>
 
       {/* Center Stage: Flat #F4F4F5 surround framing the 16:9 slide */}
-      <main className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-[#F4F4F5] p-6 dark:bg-[#09090B] sm:p-10">
-        <div className="w-full max-w-4xl">
-          <SlidePreview
-            slide={currentSlide}
-            themeId={deck.themeId}
-            deckTitle={deck.title}
-            author={deck.author}
-            index={safeIndex}
-            total={deck.slides.length}
-          />
+      <main className="group/stage relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-[#F4F4F5] p-6 dark:bg-[#09090B] sm:p-10">
+        <div className="relative w-full max-w-4xl">
+          {/* Quick side prev/next arrows on stage */}
+          {safeIndex > 0 && (
+            <button
+              type="button"
+              onClick={() => onSelectIndex(safeIndex - 1)}
+              aria-label="上一页"
+              className="shadow-subtle absolute -left-4 top-1/2 z-20 -translate-y-1/2 rounded-lg border border-[#E4E4E7] bg-white p-2 text-[#52525B] opacity-0 transition-opacity hover:border-[#D4D4D8] hover:text-[#09090B] group-hover/stage:opacity-100 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+          {safeIndex < deck.slides.length - 1 && (
+            <button
+              type="button"
+              onClick={() => onSelectIndex(safeIndex + 1)}
+              aria-label="下一页"
+              className="shadow-subtle absolute -right-4 top-1/2 z-20 -translate-y-1/2 rounded-lg border border-[#E4E4E7] bg-white p-2 text-[#52525B] opacity-0 transition-opacity hover:border-[#D4D4D8] hover:text-[#09090B] group-hover/stage:opacity-100 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
+
+          {/* Click right 75% to advance, left 25% to go back */}
+          <div
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratioX = (e.clientX - rect.left) / rect.width;
+              if (ratioX < 0.25) {
+                if (safeIndex > 0) onSelectIndex(safeIndex - 1);
+              } else if (safeIndex < deck.slides.length - 1) {
+                onSelectIndex(safeIndex + 1);
+              }
+            }}
+            className="cursor-pointer select-none"
+            title="点击右侧进入下一页，点击左侧返回上一页"
+          >
+            <SlidePreview
+              slide={currentSlide}
+              themeId={deck.themeId}
+              deckTitle={deck.title}
+              author={deck.author}
+              index={safeIndex}
+              total={deck.slides.length}
+            />
+          </div>
 
           {showNotes && (
             <div className="shadow-subtle mt-3 rounded-xl border border-[#E4E4E7] bg-white p-3 dark:border-[#27272A] dark:bg-[#18181B]">
