@@ -137,12 +137,74 @@ interface RawLlmInvocationResult {
   truncated: boolean;
 }
 
+function extractTextFromCompleteResponse(raw: unknown): {
+  text: string;
+  model: string;
+  totalTokens?: number;
+  truncated: boolean;
+  stopReason?: string;
+  reasoningTokens?: number;
+} {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  // Handle both unwrapped result and { ok: true, result: ... } envelope defensively
+  const payload =
+    obj.result && typeof obj.result === "object" && !obj.content
+      ? (obj.result as Record<string, unknown>)
+      : obj;
+
+  let text = "";
+  const content = payload.content;
+  if (typeof content === "string") {
+    text = content;
+  } else if (Array.isArray(content)) {
+    text = content
+      .map((block) => {
+        if (typeof block === "string") return block;
+        if (block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string") {
+          return (block as Record<string, unknown>).text as string;
+        }
+        return "";
+      })
+      .join("");
+  } else if (content && typeof content === "object") {
+    const maybeText = (content as Record<string, unknown>).text;
+    if (typeof maybeText === "string") {
+      text = maybeText;
+    }
+  } else if (typeof payload.text === "string") {
+    text = payload.text;
+  }
+
+  const usage =
+    payload.usage && typeof payload.usage === "object"
+      ? (payload.usage as Record<string, unknown>)
+      : undefined;
+  const stopReason =
+    typeof payload.stopReason === "string" ? payload.stopReason : undefined;
+
+  return {
+    text,
+    model: typeof payload.model === "string" && payload.model ? payload.model : "anna-host-llm",
+    totalTokens:
+      typeof usage?.totalTokens === "number" ? usage.totalTokens : undefined,
+    reasoningTokens:
+      typeof usage?.reasoningTokens === "number"
+        ? usage.reasoningTokens
+        : undefined,
+    truncated: stopReason === "maxTokens",
+    stopReason,
+  };
+}
+
 /**
  * Low-level Anna Host LLM caller.
- * - Strictly routes through Anna Host SDK (`anna.llm.stream` -> fallback `anna.llm.complete`).
+ * - Strictly routes through Anna Host SDK (`anna.llm.complete` / `anna.llm.stream`).
  * - Never embeds external provider URLs or API keys.
  * - Explicitly sets `thinking: false` for deterministic JSON generation so reasoning tokens
  *   do not silently consume `maxTokens` (per Anna Host API §3.2b).
+ * - Uses direct sync `anna.llm.complete` when no live stream callback is required and
+ *   `maxTokens <= 8192` (highest reliability; SDK >= 0.17 auto-upgrades > 8192 to stream).
+ * - Properly handles `event === "error"` frames in `llm.stream` and falls back to `llm.complete`.
  */
 async function invokeAnnaHostLlm(
   request: AnnaLlmRequest,
@@ -164,20 +226,32 @@ async function invokeAnnaHostLlm(
     ...request,
   };
 
-  // Prefer streaming channel (65,536 token ceiling + incremental UX)
-  if (typeof anna.llm.stream === "function") {
+  const shouldUseExplicitStream =
+    Boolean(onStreamChunk) && typeof anna.llm.stream === "function";
+
+  if (shouldUseExplicitStream && anna.llm.stream) {
     try {
       let accumulated = "";
       let model = "anna-host-llm";
       let totalTokens: number | undefined;
       let truncated = false;
+      let sawComplete = false;
 
       const stream = anna.llm.stream(payload, { timeoutMs: 180_000 });
       for await (const frame of stream) {
+        if (!frame || typeof frame !== "object") continue;
+        if (frame.event === "error") {
+          const streamErr = new Error(
+            frame.message || `Anna 宿主模型流式调用失败 (${String(frame.code ?? "error")})`
+          ) as AnnaHostRpcError;
+          if (frame.code != null) streamErr.code = frame.code;
+          throw streamErr;
+        }
         if (frame.event === "model_token" && frame.text) {
           accumulated += frame.text;
           onStreamChunk?.(accumulated);
         } else if (frame.event === "complete") {
+          sawComplete = true;
           if (frame.model) model = frame.model;
           if (frame.usage?.totalTokens != null) {
             totalTokens = frame.usage.totalTokens;
@@ -185,50 +259,74 @@ async function invokeAnnaHostLlm(
           if (frame.stopReason === "maxTokens") {
             truncated = true;
           }
-          // When host omits terminal content.text (>48KB), accumulated tokens hold full output
           if (!accumulated && frame.content?.text) {
             accumulated = frame.content.text;
           }
         }
       }
 
-      return {
-        text: accumulated,
-        model,
-        latencyMs: Math.round(performance.now() - startedAt),
-        totalTokens,
-        truncated,
-      };
+      if (sawComplete && accumulated.trim()) {
+        return {
+          text: accumulated,
+          model,
+          latencyMs: Math.round(performance.now() - startedAt),
+          totalTokens,
+          truncated,
+        };
+      }
+      // Stream ended without complete frame or with empty text → fall back to sync `llm.complete`
     } catch (err) {
       const rpcErr = err as AnnaHostRpcError | undefined;
-      const isStreamUnsupported =
-        rpcErr?.code === -32601 ||
-        String(rpcErr?.code ?? "").includes("method_not_found") ||
-        String(rpcErr?.message ?? "").includes("-32601");
+      const code = String(rpcErr?.data?.errorCode ?? rpcErr?.code ?? "");
+      const isFatalBusinessError =
+        code === "APP_QUOTA_EXCEEDED" ||
+        code === "quota_exceeded" ||
+        code === "APP_NOT_GRANTED" ||
+        code === "llm_disabled";
 
-      if (!isStreamUnsupported) {
+      if (isFatalBusinessError) {
         throw formatAnnaLlmError(err);
       }
-      // Fall through to `anna.llm.complete` on older Anna hosts
+      // Transport / stream-unsupported error → fall back to `anna.llm.complete`
     }
   }
 
-  // Fallback: stateless sync completion (`llm.complete`, sync cap 8,192)
-  try {
-    const syncCap = Math.min(payload.maxTokens ?? 4096, 8192);
+  // Primary direct completion path (`anna.llm.complete` sync <= 8192, auto-stream > 8192 in SDK >= 0.17)
+  const runComplete = async (maxTokens: number): Promise<RawLlmInvocationResult> => {
     const res = await anna.llm.complete(
-      { ...payload, maxTokens: syncCap },
+      { ...payload, maxTokens },
       { timeoutMs: 180_000 }
     );
-    const text = res.content?.text ?? "";
-    onStreamChunk?.(text);
+    const parsed = extractTextFromCompleteResponse(res);
+    if (parsed.text) {
+      onStreamChunk?.(parsed.text);
+    }
     return {
-      text,
-      model: res.model || "anna-host-llm",
+      text: parsed.text,
+      model: parsed.model,
       latencyMs: Math.round(performance.now() - startedAt),
-      totalTokens: res.usage?.totalTokens,
-      truncated: res.stopReason === "maxTokens",
+      totalTokens: parsed.totalTokens,
+      truncated: parsed.truncated,
     };
+  };
+
+  try {
+    const initialCap = payload.maxTokens ?? 4096;
+    const first = await runComplete(initialCap);
+
+    // Retry once with higher budget if a mandatory-thinking model exhausted maxTokens before emitting text
+    if (!first.text.trim() && first.truncated && initialCap < 8192) {
+      const retry = await runComplete(8192);
+      if (retry.text.trim()) return retry;
+    }
+
+    if (!first.text.trim()) {
+      throw new Error(
+        `Anna 宿主模型返回内容为空（model: ${first.model}${first.truncated ? ", stopReason: maxTokens" : ""}），请检查 Anna 默认模型配置或稍后重试。`
+      );
+    }
+
+    return first;
   } catch (err) {
     throw formatAnnaLlmError(err);
   }
@@ -486,7 +584,7 @@ export async function generateDeckFromOutline(
     {
       systemPrompt,
       messages: [{ role: "user", content: { type: "text", text: userPrompt } }],
-      maxTokens: 12288,
+      maxTokens: 8192,
       temperature: 0.4,
     },
     onStreamProgress

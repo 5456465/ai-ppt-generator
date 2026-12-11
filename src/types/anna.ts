@@ -71,6 +71,7 @@ export interface AnnaLlmCompleteResponse {
 export type AnnaLlmStreamFrame =
   | { event: "model_token"; text: string }
   | { event: "reasoning_token"; text: string }
+  | { event: "error"; code?: string | number; message?: string }
   | {
       event: "complete";
       role: "assistant";
